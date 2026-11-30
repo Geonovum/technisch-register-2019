@@ -131,6 +131,18 @@ register_shutdown_function(function () {
 });
 
 // Keep the newest $keep backups (<id>.<timestamp>) of a standard in a backup directory.
+// Add a list to the status lines: a header and at most 200 items.
+function addList(&$lines, $header, $items)
+{
+    $lines[] = $header;
+    foreach (array_slice($items, 0, 200) as $item) {
+        $lines[] = "  ".$item;
+    }
+    if (count($items) > 200) {
+        $lines[] = "  ... and ".(count($items) - 200)." more";
+    }
+}
+
 function pruneBackups($backupDirFt, $id, $keep)
 {
     $backups = array();
@@ -360,6 +372,32 @@ $tmpZipDir = $baseDir.'/'.$tmpDir.'/'.$repoInfo['id'].'_'.$tagName;
 $skipped = extractArtefacts($zip, $tmpZipDir, $descriptions, $allowedExtensions);
 $zip->close();
 
+// A release without artefact directories (<repo>-<tag>/<type>/) is not published. Publishing it
+// would move all published directories of the standard to the backup and put nothing back,
+// so the standard would disappear from the register.
+$releaseArtefacts = array();
+foreach (scandir($tmpZipDir) as $result) {
+    if ($result === '.' || $result === '..' || !is_dir($tmpZipDir.'/'.$result)) {
+        continue;
+    }
+    foreach (scandir($tmpZipDir.'/'.$result) as $subDir) {
+        if (isset($descriptions[$subDir]) && is_dir($tmpZipDir.'/'.$result.'/'.$subDir)) {
+            $releaseArtefacts[] = $subDir;
+        }
+    }
+}
+if (!$releaseArtefacts) {
+    @unlink($tempZipName);
+    rmdir_recursive($tmpZipDir);
+    $lines[] = "NOT PUBLISHED. The release contains no artefact directories, so nothing in the register was changed.";
+    $lines[] = "Put the files to publish in top-level directories named after their type: ".implode(', ', array_keys($descriptions)).".";
+    if ($skipped) {
+        addList($lines, "These files were found but are not published:", $skipped);
+    }
+    finish('not published', $lines, "no artefact directories, nothing changed"
+        .($skipped ? "; skipped ".count($skipped).": ".implode(', ', array_slice($skipped, 0, 50)) : ''));
+}
+
 // A release replaces all published directories of the standard. Move the current ones to
 // backup/<type>/<id>.<timestamp> and keep the newest $backupsToKeep of them.
 $date = new DateTime();
@@ -412,17 +450,8 @@ foreach ($results as $result) {
         }
     }
 }
-if (!$synced) {
-    $lines[] = "The release contains no artefact directories.";
-}
 if ($skipped) {
-    $lines[] = "Skipped ".count($skipped)." file(s), these are not published:";
-    foreach (array_slice($skipped, 0, 200) as $file) {
-        $lines[] = "  ".$file;
-    }
-    if (count($skipped) > 200) {
-        $lines[] = "  ... and ".(count($skipped) - 200)." more";
-    }
+    addList($lines, "Skipped ".count($skipped)." file(s), these are not published:", $skipped);
 }
 // paths relative to the environment, the status file must not show server paths
 $failedFiles = array();
@@ -430,13 +459,7 @@ foreach ($failures as $path) {
     $failedFiles[] = strpos($path, $envDir.'/') === 0 ? substr($path, strlen($envDir) + 1) : basename($path);
 }
 if ($failedFiles) {
-    $lines[] = "Could not write ".count($failedFiles)." file(s) on the server, these may be outdated. Contact the maintainer of the register:";
-    foreach (array_slice($failedFiles, 0, 200) as $file) {
-        $lines[] = "  ".$file;
-    }
-    if (count($failedFiles) > 200) {
-        $lines[] = "  ... and ".(count($failedFiles) - 200)." more";
-    }
+    addList($lines, "Could not write ".count($failedFiles)." file(s) on the server, these may be outdated. Contact the maintainer of the register:", $failedFiles);
 }
 if ($backupProblems) {
     $lines[] = "The previous version of ".implode(', ', $backupProblems)." could not be moved to the backup: files removed from the repository may still be online. Contact the maintainer of the register.";
@@ -446,7 +469,7 @@ if ($backupProblems) {
 @unlink($tempZipName);
 rmdir_recursive($tmpZipDir);
 
-$logDetail = ($synced ? implode(', ', $synced) : 'no artefact directories')
+$logDetail = implode(', ', $synced)
     .($skipped ? "; skipped ".count($skipped).": ".implode(', ', array_slice($skipped, 0, 50)) : '')
     .($failures ? "; could not write ".count($failures).": ".implode(', ', array_slice($failures, 0, 50)) : '')
     .($backupProblems ? "; backup failed: ".implode(', ', $backupProblems) : '');
